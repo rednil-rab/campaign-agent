@@ -5,6 +5,7 @@ import { RateLimiter } from '../rateLimit';
 import { requireDm } from '../middleware/auth';
 import { rollDice } from '../dice';
 import { campaignContext, describeAction, sanitizePayload, toEntity } from '../services/actions';
+import { applyRecordAction, isRecordTool, sanitizeRecordPayload, validateRecordAction } from '../services/recordActions';
 import type { Config } from '../config';
 import type { QuestkeeperClient } from '../questkeeper';
 import type { ChatProvider } from '../openai/provider';
@@ -69,6 +70,17 @@ export function createChatRouter({ config, questkeeper, provider, threads }: Cha
         } catch (err) {
           assistant.content = `${assistant.content}\n\n(Could not roll: ${(err as Error).message})`.trim();
         }
+      } else if (isRecordTool(type)) {
+        // Nothing reaches Questkeeper until the DM approves, and only for ids that exist in this campaign.
+        const clean = sanitizeRecordPayload(type, payload);
+        const problem = validateRecordAction(campaign, type, clean);
+        if (problem) {
+          assistant.content = `I couldn't make that change. ${problem}`;
+        } else {
+          const details = describeAction(type, clean, campaign);
+          assistant.content = assistant.content ? `${assistant.content}\n\n${details}` : details;
+          assistant.action = { id: randomUUID(), type, payload: clean, status: 'pending' };
+        }
       } else {
         const details = describeAction(type, payload);
         assistant.content = assistant.content ? `${assistant.content}\n\n${details}` : details;
@@ -88,11 +100,16 @@ export function createChatRouter({ config, questkeeper, provider, threads }: Cha
     const action = (await threads.messages(userId, campaignId)).find((m) => m.action?.id === actionId)?.action;
     if (!action) throw new HttpError(404, 'Action not found');
     if (action.status !== 'pending') throw new HttpError(409, 'Action was already handled');
-    const saveable = toEntity(action.type, action.payload);
-    if (!saveable) throw new HttpError(400, 'This suggestion cannot be added to the campaign');
+    if (isRecordTool(action.type)) {
+      // The action id is the turn id and the request id, so a retry after a failure changes nothing twice.
+      await applyRecordAction(questkeeper, qkToken, campaignId, actionId, action.type, action.payload);
+    } else {
+      const saveable = toEntity(action.type, action.payload);
+      if (!saveable) throw new HttpError(400, 'This suggestion cannot be added to the campaign');
 
-    // The action id doubles as the entity id, so retrying after a failure just overwrites the same record.
-    await questkeeper.saveEntity(qkToken, campaignId, saveable.kind, saveable.build(actionId));
+      // The action id doubles as the entity id, so retrying after a failure just overwrites the same record.
+      await questkeeper.saveEntity(qkToken, campaignId, saveable.kind, saveable.build(actionId));
+    }
     await threads.resolveAction(userId, campaignId, actionId, 'applied');
     res.json({ status: 'applied' });
   });
