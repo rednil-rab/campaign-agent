@@ -371,6 +371,7 @@ describe('agent chat app', () => {
       for (const [type, payload, pattern] of [
         ['update_character', { characterId: 'someone-elses', conditions: ['x'] }, /character/i],
         ['update_character', { characterId: 'pc-kael', stats: [{ statId: 'ghost', value: 1 }] }, /stat/i],
+        ['update_character', { characterId: 'pc-kael', removeItemIds: ['not-an-item'] }, /item/i],
         ['update_session', { sessionId: 'made-up', note: 'x' }, /session/i],
         ['end_session', { sessionId: 'made-up' }, /session/i],
         ['create_session', { title: 'T', characterIds: ['ghost'] }, /character/i],

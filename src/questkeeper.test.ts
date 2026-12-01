@@ -28,12 +28,23 @@ describe('agentToken', () => {
     expect(JSON.parse(String(calls[0].init.body))).toEqual({ turnId: 'turn-1' });
   });
 
-  it('says Questkeeper needs updating on a 404, and reports an expired session on a 401', async () => {
+  it('says Questkeeper needs updating on a 404 without a campaign message, and reports an expired session on a 401', async () => {
     const missing = clientWith(() => json({}, 404));
     const e404 = await rejection(missing.client.agentToken('t', 'c', 'x'));
     expect(e404).toMatchObject({ status: 502, message: expect.stringMatching(/needs updating/i) });
     const expired = clientWith(() => json({}, 401));
     expect(await rejection(expired.client.agentToken('t', 'c', 'x'))).toMatchObject({ status: 401, message: expect.stringMatching(/expired/i) });
+  });
+
+  it('does not call a deleted or missing campaign an outdated Questkeeper', async () => {
+    const { client } = clientWith(() => json({ error: 'Campaign not found' }, 404));
+    expect(await rejection(client.agentToken('t', 'c', 'x'))).toMatchObject({ status: 404, message: 'That campaign is not available' });
+  });
+
+  it('asks the DM to wait a minute when Questkeeper rate limits', async () => {
+    const { client } = clientWith(() => json({}, 429));
+    expect(await rejection(client.agentToken('t', 'c', 'x'))).toMatchObject({ status: 429, message: expect.stringMatching(/try again in a minute/i) });
+    expect(await rejection(client.endSession('t', 's'))).toMatchObject({ status: 429, message: expect.stringMatching(/try again in a minute/i) });
   });
 
   it('does not accept a response without a token', async () => {

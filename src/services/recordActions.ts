@@ -37,8 +37,12 @@ export function sanitizeRecordPayload(type: RecordToolName, payload: Payload): P
         return statId && value !== undefined ? [{ statId, value }] : [];
       });
       put('stats', stats);
-      // An explicit empty list is kept: it clears the conditions.
-      if (Array.isArray(payload.conditions)) out.conditions = strings(payload.conditions, 40, 20);
+      // An explicit empty list clears the conditions. Any invalid entry drops the field instead, so a bad
+      // entry can never turn "add poisoned" into "clear all conditions".
+      if (Array.isArray(payload.conditions)) {
+        const conditions = strings(payload.conditions, 40, 20);
+        if (conditions.length === payload.conditions.length) out.conditions = conditions;
+      }
       const items = rows(payload.items, 20).flatMap((i) => {
         const name = str(i.name, 80);
         const quantity = wholeNumber(i.quantity, 0);
@@ -80,10 +84,13 @@ export function validateRecordAction(c: QkCampaign, type: RecordToolName, p: Pay
   const sessions = list(c, 'sessions');
   switch (type) {
     case 'update_character': {
-      if (!hasId(characters, p.characterId)) return 'I could not find that character in the campaign.';
+      const character = characters.find((x) => x.id === p.characterId);
+      if (!character) return 'I could not find that character in the campaign.';
       const stats = rows(p.stats, 20);
       const defs = list(c, 'statDefinitions');
       if (stats.some((s) => !hasId(defs, s.statId))) return 'I could not find that stat in this campaign’s game system.';
+      const inventory = rows(character.inventory, 500);
+      if (strings(p.removeItemIds, 100, 20).some((id) => !hasId(inventory, id))) return 'I could not find that item on this character.';
       if (!stats.length && !('conditions' in p) && !rows(p.items, 20).length && !strings(p.removeItemIds, 100, 20).length) {
         return 'There was nothing to change on that character.';
       }
@@ -111,10 +118,13 @@ export function describeRecordAction(c: QkCampaign, type: RecordToolName, p: Pay
       const character = characters.find((x) => x.id === p.characterId);
       const defs = list(c, 'statDefinitions');
       const inventory = rows(character?.inventory, 500);
+      const was = strings(character?.conditions, 40, 20);
       const parts = [
         ...rows(p.stats, 20).map((s) => `${nameOf(defs, s.statId, 'name')} → ${String(s.value)}`),
-        ...('conditions' in p ? [strings(p.conditions, 40, 20).length ? `conditions: ${strings(p.conditions, 40, 20).join(', ')}` : 'clear all conditions'] : []),
-        ...rows(p.items, 20).map((i) => `set ${str(i.name, 80)} ×${String(i.quantity)}`),
+        ...('conditions' in p
+          ? [strings(p.conditions, 40, 20).length ? `conditions → ${strings(p.conditions, 40, 20).join(', ')} (was: ${was.join(', ') || 'none'})` : 'clear all conditions']
+          : []),
+        ...rows(p.items, 20).map((i) => `${hasId(inventory, i.id) ? 'update' : 'add'} ${str(i.name, 80)} ×${String(i.quantity)}`),
         ...strings(p.removeItemIds, 100, 20).map((id) => `remove ${nameOf(inventory, id, 'name')}`),
       ];
       return `Update **${nameOf(characters, p.characterId, 'name')}**: ${parts.join('; ')}`;

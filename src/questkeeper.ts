@@ -15,6 +15,8 @@ export type EntityKind = 'npcs' | 'quests';
 
 type Fetch = typeof fetch;
 
+const RATE_LIMITED = 'Questkeeper is busy, please try again in a minute';
+
 /** Talks to Questkeeper as the signed-in DM, using their own Questkeeper session cookie. */
 export class QuestkeeperClient {
   constructor(
@@ -83,7 +85,13 @@ export class QuestkeeperClient {
       token,
       body: JSON.stringify({ turnId }),
     });
-    if (res.status === 404) throw new HttpError(502, 'Questkeeper needs updating before the assistant can change characters and sessions');
+    if (res.status === 404) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      // The endpoint itself answers 404 for a missing campaign; any other 404 means Questkeeper is too old.
+      if (body.error === 'Campaign not found') throw new HttpError(404, 'That campaign is not available');
+      throw new HttpError(502, 'Questkeeper needs updating before the assistant can change characters and sessions');
+    }
+    if (res.status === 429) throw new HttpError(429, RATE_LIMITED);
     const body = await this.json<{ token?: unknown }>(res);
     if (typeof body.token !== 'string' || !body.token) throw new HttpError(502, 'Questkeeper did not return an agent token');
     return body.token;
@@ -116,6 +124,7 @@ export class QuestkeeperClient {
     if (res.status === 401) throw new HttpError(401, 'Your Questkeeper session has expired, please sign in again');
     if (res.status === 403 || res.status === 404) throw new HttpError(404, 'That record is not available');
     if (res.status === 409) throw new HttpError(409, 'The campaign changed, please try again');
+    if (res.status === 429) throw new HttpError(429, RATE_LIMITED);
     throw new HttpError(502, `Questkeeper error (${res.status})`);
   }
 }

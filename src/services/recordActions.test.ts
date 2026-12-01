@@ -42,7 +42,7 @@ describe('sanitizeRecordPayload', () => {
       characterId: 'pc1',
       secret: 'x',
       stats: [{ statId: 'hp', value: 12 }, { statId: 'ac', value: 2.5 }, { statId: 'hp', value: 'many' }, { value: 3 }],
-      conditions: ['poisoned', 'x'.repeat(41), '  '],
+      conditions: ['poisoned'],
       items: [{ name: 'Rope', quantity: 2, extra: 1 }, { name: '', quantity: 1 }, { name: 'Gem', quantity: -1 }],
       removeItemIds: ['i-torch', 7],
     });
@@ -64,15 +64,21 @@ describe('sanitizeRecordPayload', () => {
     expect(sanitizeRecordPayload('update_character', { characterId: 'pc1', conditions: [] })).toEqual({ characterId: 'pc1', conditions: [] });
   });
 
+  it('drops the conditions field when any entry is invalid, so a bad entry can never become "clear all"', () => {
+    for (const conditions of [['x'.repeat(41)], ['poisoned', 'x'.repeat(41)], [' '], [7], ['poisoned', 7], 'poisoned']) {
+      expect(sanitizeRecordPayload('update_character', { characterId: 'pc1', stats: [{ statId: 'hp', value: 1 }], conditions })).not.toHaveProperty('conditions');
+    }
+    const tooMany = Array.from({ length: 21 }, (_, i) => `c${i}`);
+    expect(sanitizeRecordPayload('update_character', { characterId: 'pc1', conditions: tooMany })).not.toHaveProperty('conditions');
+  });
+
   it('caps list lengths and text sizes', () => {
     const many = Array.from({ length: 60 }, (_, i) => `id${i}`);
     const out = sanitizeRecordPayload('update_character', {
       characterId: 'pc1',
-      conditions: many,
       removeItemIds: many,
       stats: many.map((id) => ({ statId: id, value: 1 })),
-    }) as { conditions: string[]; removeItemIds: string[]; stats: unknown[] };
-    expect(out.conditions).toHaveLength(20);
+    }) as { removeItemIds: string[]; stats: unknown[] };
     expect(out.removeItemIds).toHaveLength(20);
     expect(out.stats).toHaveLength(20);
     expect(sanitizeRecordPayload('create_session', { title: 'T', characterIds: many }).characterIds).toHaveLength(50);
@@ -110,6 +116,12 @@ describe('validateRecordAction', () => {
     expect(validateRecordAction(campaign, 'create_session', {})).toMatch(/title/i);
   });
 
+  it('refuses to remove an item the character does not have', () => {
+    expect(validateRecordAction(campaign, 'update_character', { characterId: 'pc1', removeItemIds: ['ghost'] })).toMatch(/item/i);
+    expect(validateRecordAction(campaign, 'update_character', { characterId: 'pc1', removeItemIds: ['i-torch'] })).toBeNull();
+    expect(validateRecordAction(campaign, 'update_character', { characterId: 'pc1', removeItemIds: ['i-torch', 'ghost'] })).toMatch(/item/i);
+  });
+
   it('copes with a campaign that has no characters, stats or sessions', () => {
     const bare: QkCampaign = { id: 'c', name: 'Bare' };
     expect(validateRecordAction(bare, 'update_character', { characterId: 'pc1', conditions: ['x'] })).toMatch(/character/i);
@@ -128,11 +140,27 @@ describe('describeRecordAction', () => {
     });
     expect(text).toContain('**Kael**');
     expect(text).toContain('Max HP → 12');
-    expect(text).toContain('conditions: poisoned');
-    expect(text).toContain('Rope ×2');
-    expect(text).toContain('Torch');
+    expect(text).toContain('conditions → poisoned (was: none)');
+    expect(text).toContain('add Rope ×2');
+    expect(text).toContain('remove Torch');
     expect(text).not.toContain('pc1');
     expect(text).not.toContain('i-torch');
+  });
+
+  it('shows that conditions replace the list, and whether an item is added or updated', () => {
+    const withConditions: QkCampaign = {
+      ...campaign,
+      characters: [{ id: 'pc1', name: 'Kael', conditions: ['prone', 'stunned'], inventory: [{ id: 'i-torch', name: 'Torch', quantity: 1, notes: '' }] }],
+    };
+    const text = describeRecordAction(withConditions, 'update_character', {
+      characterId: 'pc1',
+      conditions: ['poisoned'],
+      items: [{ id: 'i-torch', name: 'Torch', quantity: 5, notes: '' }, { id: 'i-new', name: 'Gem', quantity: 1, notes: '' }, { name: 'Rope', quantity: 2, notes: '' }],
+    });
+    expect(text).toContain('conditions → poisoned (was: prone, stunned)');
+    expect(text).toContain('update Torch ×5');
+    expect(text).toContain('add Gem ×1');
+    expect(text).toContain('add Rope ×2');
   });
 
   it('describes sessions', () => {
@@ -142,7 +170,7 @@ describe('describeRecordAction', () => {
   });
 
   it('says there are no conditions when the list is cleared', () => {
-    expect(describeRecordAction(campaign, 'update_character', { characterId: 'pc1', conditions: [] })).toMatch(/no conditions|clear/i);
+    expect(describeRecordAction(campaign, 'update_character', { characterId: 'pc1', conditions: [] })).toMatch(/clear all conditions/i);
   });
 });
 
