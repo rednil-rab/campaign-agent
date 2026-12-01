@@ -1,13 +1,14 @@
 # DM Assistant
 
-A standalone web chat for tabletop RPG dungeon masters, built alongside [Questkeeper](https://github.com/rednil-rab/campaign-manager). A DM signs in with their Questkeeper account, picks a campaign, and asks an OpenAI-backed assistant for NPCs, encounters, quest hooks and dice rolls. NPCs and quest hooks can be added to the campaign with one click.
+A standalone web chat for tabletop RPG dungeon masters, built alongside [Questkeeper](https://github.com/rednil-rab/campaign-manager). A DM signs in with their Questkeeper account, picks a campaign, and asks an OpenAI-backed assistant for NPCs, encounters, quest hooks and dice rolls, or to update a character or a session. Suggestions and updates are only saved after the DM approves them.
 
 ## How it works
 
 - **Login:** the DM's email and password are sent to Questkeeper's `/api/auth/login`. This service keeps the resulting Questkeeper session inside its own httpOnly cookie (`qa_session`, signed with `JWT_SECRET`, 7 days). The cookie is signed, not encrypted, so the DM could read their own Questkeeper token from it, but page scripts cannot. If Questkeeper rejects the stored session, the cookie is cleared and the DM signs in again.
 - **Campaigns:** read from Questkeeper as the signed-in DM, so a DM only ever sees and writes their own campaigns.
-- **Chat:** each message sends a compact summary of the campaign (NPCs, quests, last three session recaps) plus recent history to OpenAI using function calling. Threads are stored in MongoDB per DM and campaign.
+- **Chat:** each message sends a compact summary of the campaign (stats, up to 20 characters with their conditions and items, the last five sessions, NPCs and quests, with ids in brackets) plus recent history to OpenAI using function calling. Character DM notes are never included. Threads are stored in MongoDB per DM and campaign.
 - **Suggestions:** an NPC or quest hook is shown with an **Add to campaign** button. Approving it saves it to Questkeeper (an NPC, or a dormant quest). Encounters are text only. Dice are rolled on the server.
+- **Character and session updates:** the assistant can propose a change to a character's stats (HP is a stat), conditions or items, and can create, update or end a session. The card names exactly what will change, and nothing is sent until the DM clicks **Add to campaign**. It then asks Questkeeper for a 5-minute agent token (`POST /api/campaigns/:id/agent-token`, using the DM's own session) and calls Questkeeper's `/api/agent/v1` routes. The action id is used as the turn and request id, so a retry changes nothing twice. A proposal that names a character, session or stat that is not in the campaign is refused with a message instead of a card. This needs a Questkeeper version that has the agent-token endpoint; an older one makes the assistant say it needs updating.
 - **Cost controls:** `gpt-4o-mini` by default, replies capped at 700 tokens, a per-DM daily message limit, a global daily cap across all DMs, and an optional email allow-list. Questkeeper registration is open, so set `ALLOWED_EMAILS` before exposing this publicly, and set a spending limit on your OpenAI project.
 
 ## Run locally
@@ -83,6 +84,7 @@ All routes except `/health` and `/api/auth/login` need the session cookie.
 ## Known limitations
 
 - DM only; there is no player chat.
+- The assistant cannot edit a character's DM notes or player notes, and handles one change per message.
 - Replies are not streamed, and Markdown is shown as plain text.
 - The per-DM message limit and login limiter are in memory and per instance.
 - MongoDB storage and the live OpenAI call are not covered by automated tests.

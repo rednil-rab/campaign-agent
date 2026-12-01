@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from './app';
 import type { Config } from './config';
 import { QuestkeeperClient } from './questkeeper';
@@ -31,12 +31,21 @@ function fakeQuestkeeper() {
     'b@x.com': { id: 'user-b', password: 'password-b', token: 'tok-b', campaign: { id: 'camp-b', name: 'Other' } },
   };
   const saved: { token: string; path: string; body: unknown }[] = [];
+  const mints: { cookie: string; campaignId: string; turnId: string }[] = [];
+  const agentCalls: { method: string | undefined; path: string; auth?: string; cookie?: string; body: Record<string, unknown> }[] = [];
+  const failures: { agent: { status: number; body?: object } | null; mint: number | null } = { agent: null, mint: null };
   const redirectModes: unknown[] = [];
   const fetchImpl = (async (url: string, init: RequestInit = {}) => {
     redirectModes.push(init.redirect);
     const p = new URL(url).pathname.replace('/api', '');
-    const cookie = (init.headers as Record<string, string>)?.Cookie ?? '';
+    const headers = (init.headers ?? {}) as Record<string, string>;
+    const cookie = headers.Cookie ?? '';
     const owner = Object.values(users).find((u) => cookie === `qk_session=${u.token}`);
+    if (p.startsWith('/agent/v1/')) {
+      agentCalls.push({ method: init.method, path: p, auth: headers.Authorization, cookie: headers.Cookie, body: JSON.parse(String(init.body ?? '{}')) });
+      if (failures.agent) return new Response(JSON.stringify(failures.agent.body ?? {}), { status: failures.agent.status });
+      return new Response('{}');
+    }
     if (p === '/auth/login') {
       const { email, password } = JSON.parse(String(init.body));
       const u = users[email];
@@ -47,8 +56,26 @@ function fakeQuestkeeper() {
       });
     }
     if (!owner) return new Response('{}', { status: 401 });
+    const mint = p.match(/^\/campaigns\/([^/]+)\/agent-token$/);
+    if (mint && init.method === 'POST') {
+      if (failures.mint) return new Response('{}', { status: failures.mint });
+      const { turnId } = JSON.parse(String(init.body));
+      mints.push({ cookie: owner.token, campaignId: decodeURIComponent(mint[1]), turnId });
+      return new Response(JSON.stringify({ token: `agent-${turnId}`, expiresInSeconds: 300 }));
+    }
     if (p === '/campaigns') {
-      return new Response(JSON.stringify([{ ...owner.campaign, npcs: [{ name: 'Mira', role: 'Smith', disposition: 'ally' }], quests: [], sessions: [] }]));
+      return new Response(
+        JSON.stringify([
+          {
+            ...owner.campaign,
+            npcs: [{ name: 'Mira', role: 'Smith', disposition: 'ally' }],
+            quests: [],
+            statDefinitions: [{ id: 'hp', name: 'Max HP' }],
+            characters: [{ id: 'pc-kael', name: 'Kael', notes: 'DM-NOTE-MARKER', stats: { hp: 10 }, inventory: [{ id: 'i-torch', name: 'Torch', quantity: 1 }] }],
+            sessions: [{ id: 's-1', number: 1, title: 'Start', summary: 'Opening' }],
+          },
+        ]),
+      );
     }
     if (init.method === 'PUT') {
       saved.push({ token: owner.token, path: p, body: JSON.parse(String(init.body)) });
@@ -56,7 +83,15 @@ function fakeQuestkeeper() {
     }
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
-  return { client: new QuestkeeperClient('http://qk.test/api', fetchImpl), saved, redirectModes, expire: (email: string) => (users[email].token = 'expired') };
+  return {
+    client: new QuestkeeperClient('http://qk.test/api', fetchImpl),
+    saved,
+    mints,
+    agentCalls,
+    failures,
+    redirectModes,
+    expire: (email: string) => (users[email].token = 'expired'),
+  };
 }
 
 class FakeProvider implements ChatProvider {
@@ -309,6 +344,152 @@ describe('agent chat app', () => {
       const action = await suggest(a);
       const b = await signIn(app, 'b@x.com', 'password-b');
       expect((await b.post(`/api/chat/threads/camp-a/actions/${action.id}/apply`)).status).toBe(404);
+    });
+  });
+
+  describe('character and session updates', () => {
+    const propose = async (agent: ReturnType<typeof request.agent>, type: string, payload: Record<string, unknown>, narration = 'Okay.') => {
+      provider.next = { narration, action: { type: type as never, payload } };
+      const res = await agent.post('/api/chat/threads/camp-a/messages').send({ content: 'do it' });
+      return res.body.messages[1] as { content: string; action?: { id: string; status: string; type: string } };
+    };
+    const hp = { characterId: 'pc-kael', stats: [{ statId: 'hp', value: 12 }] };
+    const apply = (agent: ReturnType<typeof request.agent>, id: string) => agent.post(`/api/chat/threads/camp-a/actions/${id}/apply`);
+
+    it('shows a pending card that names the character, and contacts Questkeeper only after approval', async () => {
+      const agent = await signIn(build());
+      const message = await propose(agent, 'update_character', hp);
+      expect(message.action).toMatchObject({ status: 'pending', type: 'update_character' });
+      expect(message.content).toContain('Kael');
+      expect(message.content).toContain('Max HP');
+      expect(qk.mints).toHaveLength(0);
+      expect(qk.agentCalls).toHaveLength(0);
+    });
+
+    it('shows no card for ids that are not in the campaign, and sends nothing to Questkeeper', async () => {
+      const agent = await signIn(build());
+      for (const [type, payload, pattern] of [
+        ['update_character', { characterId: 'someone-elses', conditions: ['x'] }, /character/i],
+        ['update_character', { characterId: 'pc-kael', stats: [{ statId: 'ghost', value: 1 }] }, /stat/i],
+        ['update_character', { characterId: 'pc-kael', removeItemIds: ['not-an-item'] }, /item/i],
+        ['update_session', { sessionId: 'made-up', note: 'x' }, /session/i],
+        ['end_session', { sessionId: 'made-up' }, /session/i],
+        ['create_session', { title: 'T', characterIds: ['ghost'] }, /character/i],
+      ] as const) {
+        const message = await propose(agent, type, payload, 'Done, I changed it!');
+        expect(message.action).toBeUndefined();
+        expect(message.content).toMatch(pattern);
+        expect(message.content).not.toContain('Done, I changed it!');
+      }
+      expect(qk.mints).toHaveLength(0);
+      expect(qk.agentCalls).toHaveLength(0);
+    });
+
+    it('applies an approved update with a token minted for the action, and marks it applied', async () => {
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'update_character', hp);
+      await apply(agent, action!.id).expect(200);
+      expect(qk.mints).toEqual([{ cookie: 'tok-a', campaignId: 'camp-a', turnId: action!.id }]);
+      expect(qk.agentCalls).toEqual([
+        { method: 'PATCH', path: '/agent/v1/characters/pc-kael', auth: `Bearer agent-${action!.id}`, cookie: undefined, body: { id: action!.id, stats: { hp: 12 } } },
+      ]);
+      expect((await agent.get('/api/chat/threads/camp-a')).body.messages[1].action.status).toBe('applied');
+    });
+
+    it('sends one update when Add is pressed twice', async () => {
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'update_character', hp);
+      await apply(agent, action!.id).expect(200);
+      expect((await apply(agent, action!.id)).status).toBe(409);
+      expect(qk.agentCalls).toHaveLength(1);
+    });
+
+    it('leaves the card pending after a Questkeeper failure and retries with the same turn and request ids', async () => {
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'update_character', { characterId: 'pc-kael', items: [{ name: 'Rope', quantity: 2 }] });
+      qk.failures.agent = { status: 500 };
+      expect((await apply(agent, action!.id)).status).toBe(502);
+      expect((await agent.get('/api/chat/threads/camp-a')).body.messages[1].action.status).toBe('pending');
+      qk.failures.agent = null;
+      await apply(agent, action!.id).expect(200);
+      expect(qk.mints.map((m) => m.turnId)).toEqual([action!.id, action!.id]);
+      expect(qk.agentCalls).toHaveLength(2);
+      expect(qk.agentCalls[0].body).toEqual(qk.agentCalls[1].body);
+      expect(qk.agentCalls[0].body).toMatchObject({ id: action!.id, inventory: { upsert: [{ id: `${action!.id}:0`, name: 'Rope', quantity: 2 }] } });
+    });
+
+    it('creates a session with the action id as its id', async () => {
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'create_session', { title: 'Into the marsh', playedOn: '2026-12-01' });
+      await apply(agent, action!.id).expect(200);
+      expect(qk.agentCalls[0]).toMatchObject({ method: 'POST', path: '/agent/v1/sessions', body: { id: action!.id, title: 'Into the marsh', playedOn: '2026-12-01' } });
+    });
+
+    it('updates and ends a session through their routes', async () => {
+      const agent = await signIn(build());
+      const note = await propose(agent, 'update_session', { sessionId: 's-1', note: 'The bridge fell.' });
+      await apply(agent, note.action!.id).expect(200);
+      const end = await propose(agent, 'end_session', { sessionId: 's-1' });
+      await apply(agent, end.action!.id).expect(200);
+      expect(qk.agentCalls.map((c) => [c.method, c.path])).toEqual([
+        ['PATCH', '/agent/v1/sessions/s-1'],
+        ['POST', '/agent/v1/sessions/s-1/end'],
+      ]);
+      expect(qk.agentCalls[0].body).toEqual({ id: note.action!.id, note: 'The bridge fell.' });
+    });
+
+    it('tells the DM what went wrong and leaves the card pending', async () => {
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'update_character', hp);
+
+      qk.failures.mint = 404;
+      const old = await apply(agent, action!.id);
+      expect(old.status).toBe(502);
+      expect(old.body.error).toMatch(/needs updating/i);
+      qk.failures.mint = null;
+
+      qk.failures.agent = { status: 400, body: { error: 'Max HP must be a whole number' } };
+      const rejected = await apply(agent, action!.id);
+      expect(rejected.status).toBe(400);
+      expect(rejected.body.error).toBe('Max HP must be a whole number');
+
+      qk.failures.agent = { status: 409 };
+      const conflict = await apply(agent, action!.id);
+      expect(conflict.status).toBe(409);
+      expect(conflict.body.error).toMatch(/changed/i);
+
+      expect((await agent.get('/api/chat/threads/camp-a')).body.messages[1].action.status).toBe('pending');
+    });
+
+    it('never stores, returns or logs the agent token', async () => {
+      const spies = [vi.spyOn(console, 'log').mockImplementation(() => {}), vi.spyOn(console, 'error').mockImplementation(() => {}), vi.spyOn(console, 'warn').mockImplementation(() => {})];
+      const agent = await signIn(build());
+      const { action } = await propose(agent, 'update_character', hp);
+      qk.failures.agent = { status: 500 };
+      const failed = await apply(agent, action!.id);
+      qk.failures.agent = null;
+      const ok = await apply(agent, action!.id);
+      const thread = await agent.get('/api/chat/threads/camp-a');
+      const token = `agent-${action!.id}`;
+      for (const body of [failed.body, ok.body, thread.body]) expect(JSON.stringify(body)).not.toContain(token);
+      for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(token);
+      spies.forEach((s) => s.mockRestore());
+    });
+
+    it('never puts a character’s DM notes into what the model sees', async () => {
+      const agent = await signIn(build());
+      await propose(agent, 'update_character', hp);
+      expect(provider.seen[0].context).toContain('Kael [pc-kael]');
+      expect(provider.seen[0].context).not.toContain('DM-NOTE-MARKER');
+    });
+
+    it('cannot approve another DM’s update', async () => {
+      const app = build();
+      const a = await signIn(app);
+      const { action } = await propose(a, 'update_character', hp);
+      const b = await signIn(app, 'b@x.com', 'password-b');
+      expect((await b.post(`/api/chat/threads/camp-a/actions/${action!.id}/apply`)).status).toBe(404);
+      expect(qk.agentCalls).toHaveLength(0);
     });
   });
 

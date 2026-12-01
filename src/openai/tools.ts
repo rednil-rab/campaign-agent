@@ -52,6 +52,62 @@ export const tools = [
     },
     ['dice'],
   ),
+  fn(
+    'update_character',
+    'Change a player character: stats such as HP, conditions, or inventory items. The DM approves before anything is saved. Use ids exactly as shown in brackets in the campaign context.',
+    {
+      characterId: { type: 'string', description: 'The character id from the context' },
+      stats: {
+        type: 'array',
+        description: 'Stats to set to a whole number',
+        items: { type: 'object', properties: { statId: { type: 'string' }, value: { type: 'integer' } }, required: ['statId', 'value'] },
+      },
+      conditions: { type: 'array', items: { type: 'string' }, description: 'The full list of conditions after the change (replaces the current list)' },
+      items: {
+        type: 'array',
+        description: 'Items to add or set. Include the item id from the context to change an existing item',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string' }, name: { type: 'string' }, quantity: { type: 'integer' }, notes: { type: 'string' } },
+          required: ['name', 'quantity'],
+        },
+      },
+      removeItemIds: { type: 'array', items: { type: 'string' }, description: 'Ids of items to remove' },
+    },
+    ['characterId'],
+  ),
+  fn(
+    'create_session',
+    'Create a new session record',
+    {
+      title: { type: 'string' },
+      summary: { type: 'string' },
+      playedOn: { type: 'string', description: 'Date as YYYY-MM-DD; leave out for today' },
+      characterIds: { type: 'array', items: { type: 'string' }, description: 'Ids of the characters who attended' },
+    },
+    ['title'],
+  ),
+  fn(
+    'update_session',
+    'Change an existing session. Prefer note, which adds a line to the summary, over summary, which replaces it',
+    {
+      sessionId: { type: 'string', description: 'The session id from the context' },
+      title: { type: 'string' },
+      summary: { type: 'string', description: 'Replaces the whole summary' },
+      note: { type: 'string', description: 'A line to add to the end of the summary' },
+    },
+    ['sessionId'],
+  ),
+  fn('end_session', 'Mark a session as ended', { sessionId: { type: 'string', description: 'The session id from the context' } }, ['sessionId']),
 ];
 
-export const TOOL_NAMES: readonly ToolName[] = ['generate_npc', 'generate_encounter', 'suggest_quest_hook', 'roll_dice'];
+export const TOOL_NAMES: readonly ToolName[] = [
+  'generate_npc',
+  'generate_encounter',
+  'suggest_quest_hook',
+  'roll_dice',
+  'update_character',
+  'create_session',
+  'update_session',
+  'end_session',
+];
