@@ -7,6 +7,10 @@ const LABELS: Record<Action['type'], string> = {
   generate_encounter: 'Encounter',
   suggest_quest_hook: 'Quest',
   roll_dice: 'Dice',
+  update_character: 'Character',
+  create_session: 'New session',
+  update_session: 'Session',
+  end_session: 'End session',
 };
 
 const STATUS: Record<Action['status'], { label: string; tone: TagTone }> = {

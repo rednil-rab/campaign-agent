@@ -4,7 +4,15 @@ export type ActionStatus = 'pending' | 'applied' | 'rejected';
 
 export interface Action {
   id: string;
-  type: 'generate_npc' | 'generate_encounter' | 'suggest_quest_hook' | 'roll_dice';
+  type:
+    | 'generate_npc'
+    | 'generate_encounter'
+    | 'suggest_quest_hook'
+    | 'roll_dice'
+    | 'update_character'
+    | 'create_session'
+    | 'update_session'
+    | 'end_session';
   payload: Record<string, unknown>;
   status: ActionStatus;
 }

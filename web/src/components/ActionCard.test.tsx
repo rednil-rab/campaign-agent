@@ -34,4 +34,20 @@ describe('ActionCard', () => {
     expect(html).toContain('<span class="tag tag--muted">dismissed</span>');
     expect(html).not.toContain('<button');
   });
+
+  it('labels character and session updates', () => {
+    const labelFor = (type: Action['type']) =>
+      renderToStaticMarkup(
+        <ActionCard
+          action={{ id: 'a1', type, payload: {}, status: 'pending' }}
+          campaignId="c1"
+          onApply={async () => undefined}
+          onReject={async () => undefined}
+        />,
+      );
+    expect(labelFor('update_character')).toContain('<span class="tag tag--cyan">Character</span>');
+    expect(labelFor('create_session')).toContain('<span class="tag tag--cyan">New session</span>');
+    expect(labelFor('update_session')).toContain('<span class="tag tag--cyan">Session</span>');
+    expect(labelFor('end_session')).toContain('<span class="tag tag--cyan">End session</span>');
+  });
 });
