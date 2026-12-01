@@ -1,11 +1,12 @@
 import type { QkCampaign, EntityKind } from '../questkeeper';
 import type { ToolName } from '../models/types';
+import { describeRecordAction, isRecordTool, sanitizeRecordPayload } from './recordActions';
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 const section = (label: string, value: string) => (value ? `${label}: ${value}` : '');
 
-const FIELDS: Record<ToolName, { text: string[]; lists: string[] }> = {
+const FIELDS: Record<'generate_npc' | 'generate_encounter' | 'suggest_quest_hook' | 'roll_dice', { text: string[]; lists: string[] }> = {
   generate_npc: { text: ['name', 'role', 'location', 'disposition', 'appearance', 'personality', 'motivation'], lists: [] },
   generate_encounter: { text: ['name', 'difficulty', 'terrain'], lists: ['enemies', 'treasures'] },
   suggest_quest_hook: { text: ['title', 'summary', 'reward'], lists: ['complications'] },
@@ -14,6 +15,7 @@ const FIELDS: Record<ToolName, { text: string[]; lists: string[] }> = {
 
 /** Keeps only the known fields of a model-supplied payload, with their expected types and sizes. */
 export function sanitizePayload(type: ToolName, payload: Record<string, unknown>): Record<string, unknown> {
+  if (isRecordTool(type)) return sanitizeRecordPayload(type, payload);
   const out: Record<string, unknown> = {};
   for (const key of FIELDS[type].text) {
     const value = str(payload[key], 2000);
@@ -26,8 +28,9 @@ export function sanitizePayload(type: ToolName, payload: Record<string, unknown>
   return out;
 }
 
-/** Human-readable text for what the assistant suggested. */
-export function describeAction(type: ToolName, p: Record<string, unknown>): string {
+/** Human-readable text for what the assistant suggested. Record tools need the campaign to name what they change. */
+export function describeAction(type: ToolName, p: Record<string, unknown>, campaign: QkCampaign = { id: '', name: '' }): string {
+  if (isRecordTool(type)) return describeRecordAction(campaign, type, p);
   const lines =
     type === 'generate_npc'
       ? [`**${str(p.name, 80)}** (${str(p.role, 80)})`, section('Location', str(p.location, 80)), section('Appearance', str(p.appearance, 500)), section('Personality', str(p.personality, 500)), section('Motivation', str(p.motivation, 500))]
